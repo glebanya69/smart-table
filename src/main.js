@@ -2,7 +2,8 @@ import './fonts/ys-display/fonts.css';
 import './style.css';
 
 import { initData } from './data.js';
-import { processFormData } from './lib/utils.js';
+import { data as initialData } from './data/dataset_1.js';
+import { makeIndex, processFormData } from './lib/utils.js';
 import { initTable } from './components/table.js';
 import { initPagination } from './components/pagination.js';
 import { initFiltering } from './components/filtering.js';
@@ -31,6 +32,8 @@ retry.hidden = true;
 document.querySelector('#app').append(message, retry, sampleTable.container);
 
 let ready = false;
+let pendingAction;
+let preview = true;
 let latest = 0;
 let timer;
 
@@ -40,7 +43,10 @@ function collectState() {
 }
 
 function handleAction(action) {
-  if (!ready) return;
+  if (!ready) {
+    pendingAction = action;
+    return;
+  }
   clearTimeout(timer);
   latest++;
   if (action?.type === 'text') {
@@ -51,9 +57,11 @@ function handleAction(action) {
 }
 
 function showError(error) {
-  sampleTable.render([]);
-  updatePagination(0, { page: 1, limit: collectState().rowsPerPage });
-  message.textContent = error.message;
+  if (!preview) {
+    sampleTable.render([]);
+    updatePagination(0, { page: 1, limit: collectState().rowsPerPage });
+  }
+  message.textContent = preview ? 'Offline preview. ' + error.message : error.message;
   retry.hidden = false;
 }
 
@@ -73,6 +81,7 @@ async function render(action) {
     const { total, items } = await api.getRecords(query);
     // Медленный ответ на предыдущий запрос не должен заменять свежие строки.
     if (id !== latest) return;
+    preview = false;
     updatePagination(total, query);
     sampleTable.render(items);
     if (!total) message.textContent = 'No results';
@@ -83,17 +92,45 @@ async function render(action) {
   }
 }
 
+// Пока сервер отвечает, показываем первую страницу из стартового набора.
+// Поиск, фильтрацию, сортировку и переходы по страницам выполняет API.
+function showPreview() {
+  const fullName = person => `${person.first_name} ${person.last_name}`;
+  const sellers = makeIndex(initialData.sellers, 'id', fullName);
+  const customers = makeIndex(initialData.customers, 'id', fullName);
+  const limit = collectState().rowsPerPage;
+  const records = initialData.purchase_records;
+  const items = records.slice(0, limit).map(item => ({
+    date: item.date,
+    customer: customers[item.customer_id],
+    seller: sellers[item.seller_id],
+    total: item.total_amount
+  }));
+
+  updateIndexes(sampleTable.filter.elements, { searchBySeller: sellers });
+  updatePagination(records.length, { page: 1, limit });
+  sampleTable.render(items);
+}
+
 async function init() {
   retry.hidden = true;
   message.textContent = 'Loading…';
   const indexes = await api.getIndexes();
-  updateIndexes(sampleTable.filter.elements, { searchBySeller: indexes.sellers });
+  const fields = sampleTable.filter.elements;
+  const seller = fields.searchBySeller.value;
+  updateIndexes(fields, { searchBySeller: indexes.sellers });
+  fields.searchBySeller.value = seller;
   ready = true;
 }
 
 function start() {
-  init().then(render).catch(showError);
+  init().then(() => {
+    const action = pendingAction;
+    pendingAction = undefined;
+    return render(action);
+  }).catch(showError);
 }
 
 retry.addEventListener('click', start);
+showPreview();
 start();
