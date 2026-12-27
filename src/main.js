@@ -31,41 +31,88 @@ retry.textContent = 'Try again';
 retry.hidden = true;
 document.querySelector('#app').append(message, retry, sampleTable.container);
 
-let ready = false;
-let pendingAction;
-let preview = true;
 let latest = 0;
 let timer;
+let indexesPromise;
 
 function collectState() {
   const state = processFormData(new FormData(sampleTable.container));
   return { ...state, page: Number(state.page) || 1, rowsPerPage: Number(state.rowsPerPage) };
 }
 
+// Для предварительного показа используем снимок из стартового проекта.
+const fullName = person => `${person.first_name} ${person.last_name}`;
+const sellers = makeIndex(initialData.sellers, 'id', fullName);
+const customers = makeIndex(initialData.customers, 'id', fullName);
+const snapshot = initialData.purchase_records.map(item => ({
+  date: item.date,
+  seller: sellers[item.seller_id],
+  customer: customers[item.customer_id],
+  total: item.total_amount
+}));
+
+function getPreview(query) {
+  const contains = (text, value) => !value || text.toLowerCase().includes(value.toLowerCase());
+  const min = Number(query['filter[totalFrom]'] ?? -Infinity);
+  const max = Number(query['filter[totalTo]'] ?? Infinity);
+  const records = snapshot.filter(({ date, customer, seller, total }) =>
+    contains(date, query['filter[date]']) &&
+    contains(customer, query['filter[customer]']) &&
+    (!query['filter[seller]'] || seller === query['filter[seller]']) &&
+    total >= min && total <= max &&
+    [date, customer, seller].some(text => contains(text, query.search))
+  );
+
+  if (query.sort) {
+    const [field, order] = query.sort.split(':');
+    const direction = order === 'up' ? 1 : -1;
+    records.sort((a, b) => {
+      if (a[field] === b[field]) return 0;
+      return a[field] > b[field] ? direction : -direction;
+    });
+  }
+
+  const start = (query.page - 1) * query.limit;
+  return { total: records.length, items: records.slice(start, start + query.limit) };
+}
+
+function display({ total, items }, query) {
+  updatePagination(total, query);
+  sampleTable.render(items);
+}
+
+async function init() {
+  const indexes = await api.getIndexes();
+  const fields = sampleTable.filter.elements;
+  const selected = fields.searchBySeller.value;
+  updateIndexes(fields, { searchBySeller: indexes.sellers });
+  fields.searchBySeller.value = selected;
+}
+
+async function render(query, id) {
+  try {
+    // Все параллельные запросы ждут одну загрузку справочников.
+    indexesPromise ??= init().catch(error => {
+      indexesPromise = undefined;
+      throw error;
+    });
+    await indexesPromise;
+    if (id !== latest) return;
+    const result = await api.getRecords(query);
+    if (id !== latest) return;
+    display(result, query);
+    message.textContent = result.total ? '' : 'No results';
+  } catch (error) {
+    if (id !== latest) return;
+    message.textContent = 'Showing local data. ' + error.message;
+    retry.hidden = false;
+  } finally {
+    if (id === latest) sampleTable.container.setAttribute('aria-busy', 'false');
+  }
+}
+
 function handleAction(action) {
-  if (!ready) {
-    pendingAction = action;
-    return;
-  }
   clearTimeout(timer);
-  latest++;
-  if (action?.type === 'text') {
-    timer = setTimeout(() => render(action), 300);
-  } else {
-    render(action);
-  }
-}
-
-function showError(error) {
-  if (!preview) {
-    sampleTable.render([]);
-    updatePagination(0, { page: 1, limit: collectState().rowsPerPage });
-  }
-  message.textContent = preview ? 'Offline preview. ' + error.message : error.message;
-  retry.hidden = false;
-}
-
-async function render(action) {
   const id = ++latest;
   const state = collectState();
   let query = {};
@@ -75,62 +122,18 @@ async function render(action) {
   query = applyPagination(query, state, action);
 
   retry.hidden = true;
-  message.textContent = '';
   sampleTable.container.setAttribute('aria-busy', 'true');
-  try {
-    const { total, items } = await api.getRecords(query);
-    // Медленный ответ на предыдущий запрос не должен заменять свежие строки.
-    if (id !== latest) return;
-    preview = false;
-    updatePagination(total, query);
-    sampleTable.render(items);
-    if (!total) message.textContent = 'No results';
-  } catch (error) {
-    if (id === latest) showError(error);
-  } finally {
-    if (id === latest) sampleTable.container.setAttribute('aria-busy', 'false');
+  message.textContent = 'Updating…';
+  display(getPreview(query), query);
+
+  // Задержка при наборе текста касается только сетевого запроса.
+  if (action?.type === 'text') {
+    timer = setTimeout(() => render(query, id), 250);
+  } else {
+    render(query, id);
   }
 }
 
-// Пока сервер отвечает, показываем первую страницу из стартового набора.
-// Поиск, фильтрацию, сортировку и переходы по страницам выполняет API.
-function showPreview() {
-  const fullName = person => `${person.first_name} ${person.last_name}`;
-  const sellers = makeIndex(initialData.sellers, 'id', fullName);
-  const customers = makeIndex(initialData.customers, 'id', fullName);
-  const limit = collectState().rowsPerPage;
-  const records = initialData.purchase_records;
-  const items = records.slice(0, limit).map(item => ({
-    date: item.date,
-    customer: customers[item.customer_id],
-    seller: sellers[item.seller_id],
-    total: item.total_amount
-  }));
-
-  updateIndexes(sampleTable.filter.elements, { searchBySeller: sellers });
-  updatePagination(records.length, { page: 1, limit });
-  sampleTable.render(items);
-}
-
-async function init() {
-  retry.hidden = true;
-  message.textContent = 'Loading…';
-  const indexes = await api.getIndexes();
-  const fields = sampleTable.filter.elements;
-  const seller = fields.searchBySeller.value;
-  updateIndexes(fields, { searchBySeller: indexes.sellers });
-  fields.searchBySeller.value = seller;
-  ready = true;
-}
-
-function start() {
-  init().then(() => {
-    const action = pendingAction;
-    pendingAction = undefined;
-    return render(action);
-  }).catch(showError);
-}
-
-retry.addEventListener('click', start);
-showPreview();
-start();
+retry.addEventListener('click', () => handleAction({ name: 'page' }));
+updateIndexes(sampleTable.filter.elements, { searchBySeller: sellers });
+handleAction();
