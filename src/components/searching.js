@@ -1,14 +1,6 @@
-import {rules, createComparison} from "../lib/compare.js";
-
-
 export function initSearching(searchField) {
-    // @todo: #5.1 — настроить компаратор
-    
-    const searchRule = rules.searchMultipleFields (searchField.name, ['date', 'customer', 'seller'], false);
-    const compare = createComparison(['skipEmptyTargetValues'], [searchRule]); 
-
-    return (data, state, action) => {
-        // @todo: #5.2 — применить компаратор
-        return data.filter(item => compare(item, state));
-    }
+  return (query, state) => {
+    const search = state[searchField].trim();
+    return search ? { ...query, search } : query;
+  };
 }

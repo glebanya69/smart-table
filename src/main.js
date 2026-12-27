@@ -1,92 +1,99 @@
-import './fonts/ys-display/fonts.css'
-import './style.css'
+import './fonts/ys-display/fonts.css';
+import './style.css';
 
-import {data as sourceData} from "./data/dataset_1.js";
+import { initData } from './data.js';
+import { processFormData } from './lib/utils.js';
+import { initTable } from './components/table.js';
+import { initPagination } from './components/pagination.js';
+import { initFiltering } from './components/filtering.js';
+import { initSearching } from './components/searching.js';
+import { initSorting } from './components/sorting.js';
 
-import {initData} from "./data.js";
-import {processFormData} from "./lib/utils.js";
+const api = initData();
+const sampleTable = initTable({
+  tableTemplate: 'table',
+  rowTemplate: 'row',
+  before: ['search', 'header', 'filter'],
+  after: ['pagination']
+}, handleAction);
 
-import {initTable} from "./components/table.js";
+const { applyPagination, updatePagination } = initPagination(sampleTable.pagination.elements);
+const { applyFiltering, updateIndexes } = initFiltering(sampleTable.filter.elements);
+const applySorting = initSorting(sampleTable.header.elements);
+const applySearching = initSearching(sampleTable.search.elements.search.name);
 
-import {initPagination} from "./components/pagination.js";
-import {initSorting} from "./components/sorting.js";
-import {initFiltering} from "./components/filtering.js";
-import {initSearching} from "./components/searching.js";
-// @todo: подключение
+const message = document.createElement('div');
+message.setAttribute('role', 'status');
+const retry = document.createElement('button');
+retry.type = 'button';
+retry.textContent = 'Try again';
+retry.hidden = true;
+document.querySelector('#app').append(message, retry, sampleTable.container);
 
+let ready = false;
+let latest = 0;
+let timer;
 
-// Исходные данные используемые в render()
-const {data, ...indexes} = initData(sourceData);
-
-/**
- * Сбор и обработка полей из таблицы
- * @returns {Object}
- */
 function collectState() {
-    const state = processFormData(new FormData(sampleTable.container));
-
-	state.total = [state.totalFrom, state.totalTo];    
-
-    const rowsPerPage = parseInt(state.rowsPerPage);    // приведём количество страниц к числу
-    const page = parseInt(state.page ?? 1);                // номер страницы по умолчанию 1 и тоже число
-
-    return {                                            // расширьте существующий return вот так
-        ...state,
-        rowsPerPage,
-        page
-    };
-    }
-
-/**
- * Перерисовка состояния таблицы при любых изменениях
- * @param {HTMLButtonElement?} action
- */
-function render(action) {
-    let state = collectState(); // состояние полей из таблицы
-    let result = [...data]; // копируем для последующего изменения
-    // @todo: использование
-
-    result = applySearching(result, state, action);
-    result = applySorting(result, state, action);
-    result = applyFiltering(result, state, action);
-    result = applyPagination(result, state, action);
-
-    sampleTable.render(result)
+  const state = processFormData(new FormData(sampleTable.container));
+  return { ...state, page: Number(state.page) || 1, rowsPerPage: Number(state.rowsPerPage) };
 }
 
-const sampleTable = initTable({
-    tableTemplate: 'table',
-    rowTemplate: 'row',
-    before: ['search', 'header', 'filter'],
-    after: ['pagination']
-}, render);
+function handleAction(action) {
+  if (!ready) return;
+  clearTimeout(timer);
+  latest++;
+  if (action?.type === 'text') {
+    timer = setTimeout(() => render(action), 300);
+  } else {
+    render(action);
+  }
+}
 
-// @todo: инициализация
-const applyPagination = initPagination(
-    sampleTable.pagination.elements,             // передаём сюда элементы пагинации, найденные в шаблоне
-    (el, page, isCurrent) => {                    // и колбэк, чтобы заполнять кнопки страниц данными
-        const input = el.querySelector('input');
-        const label = el.querySelector('span');
-        input.value = page;
-        input.checked = isCurrent;
-        label.textContent = page;
-        return el;
-    }
-);
+function showError(error) {
+  sampleTable.render([]);
+  updatePagination(0, { page: 1, limit: collectState().rowsPerPage });
+  message.textContent = error.message;
+  retry.hidden = false;
+}
 
-const applySorting = initSorting([        // Нам нужно передать сюда массив элементов, которые вызывают сортировку, чтобы изменять их визуальное представление
-    sampleTable.header.elements.sortByDate,
-    sampleTable.header.elements.sortByTotal
-]);
+async function render(action) {
+  const id = ++latest;
+  const state = collectState();
+  let query = {};
+  query = applySearching(query, state, action);
+  query = applyFiltering(query, state, action);
+  query = applySorting(query, state, action);
+  query = applyPagination(query, state, action);
 
-const applySearching = initSearching(sampleTable.search.elements.search);
+  retry.hidden = true;
+  message.textContent = '';
+  sampleTable.container.setAttribute('aria-busy', 'true');
+  try {
+    const { total, items } = await api.getRecords(query);
+    // Медленный ответ на предыдущий запрос не должен заменять свежие строки.
+    if (id !== latest) return;
+    updatePagination(total, query);
+    sampleTable.render(items);
+    if (!total) message.textContent = 'No results';
+  } catch (error) {
+    if (id === latest) showError(error);
+  } finally {
+    if (id === latest) sampleTable.container.setAttribute('aria-busy', 'false');
+  }
+}
 
-const applyFiltering = initFiltering(sampleTable.filter.elements, {    // передаём элементы фильтра
-    searchBySeller: indexes.sellers                                    // для элемента с именем searchBySeller устанавливаем массив продавцов
-});
+async function init() {
+  retry.hidden = true;
+  message.textContent = 'Loading…';
+  const indexes = await api.getIndexes();
+  updateIndexes(sampleTable.filter.elements, { searchBySeller: indexes.sellers });
+  ready = true;
+}
 
+function start() {
+  init().then(render).catch(showError);
+}
 
-const appRoot = document.querySelector('#app');
-appRoot.appendChild(sampleTable.container);
-
-render();
+retry.addEventListener('click', start);
+start();
